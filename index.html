@@ -110,13 +110,34 @@ button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .credit{color:#6F6C68;font-size:12px;text-align:center;margin:18px 10px}
 .credit a{color:inherit}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#fff;color:#262421;padding:10px 16px;border-radius:10px;font-size:15px;max-width:92vw;z-index:20;text-align:center}
+#gameLog{width:min(90vw,30rem);max-height:80vh;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink)}
+#gameLog article{padding:12px 0;border-top:1px solid var(--line)}
+.rating-gain{color:#22863a;font-weight:700}
+.rating-drop{color:#c62e2e;font-weight:700}
+#gameLogMenu{position:fixed;right:10px;bottom:10px;z-index:10}
 </style>
 </head>
 <body>
+<button class="btn" id="gameLogMenu">Game Log</button>
+<dialog id="gameLog">
+  <form method="dialog"><button class="btn">Close</button></form>
+  <h2>Game Log</h2>
+  <p><strong>Aaron5954</strong> · Site rating <span data-site-rating>2143</span> <span data-rating-change></span></p>
+  <label><input type="checkbox" id="showAaron"> Show Aaron5954 and my rating to everyone in my games</label>
+  <p>Finished games you played in this browser.</p>
+  <div id="gameLogEntries"></div>
+</dialog>
 <div id="home" class="home" hidden>
   <h1>Chess</h1>
+  <p class="sub"><strong>Aaron5954</strong> · Site rating <span data-site-rating>2143</span> <span data-rating-change></span></p>
   <p class="sub">Pick a time, then send the link to a friend.</p>
   <div class="chips" id="chips"></div>
+  <label>Opponent <select class="btn" id="opponentChoice">
+    <option value="">Choose an opponent</option>
+    <option value="rowmun23">rowmun23</option>
+    <option value="emy1993">emy1993</option>
+    <option value="User4598">User4598</option>
+  </select></label>
   <h2 class="hh">Pieces</h2>
   <div class="board-wrap home-board"><div class="board" id="hboard" aria-label="Starting position"></div></div>
   <div class="toolrow" id="htools"></div>
@@ -340,7 +361,9 @@ $('#createBtn').onclick=async()=>{
   const btn=$('#createBtn'); btn.disabled=true;
   const id=rand(10), tc=tcMin*60000, c=Math.random()<.5?'w':'b';
   try{
-    await fdb.ref('rooms/'+id).set({createdAt:firebase.database.ServerValue.TIMESTAMP,tc,seats:{[c]:token},
+    const name=$('#opponentChoice').value;
+    const opponent=name?opponentStanding(name,readGameLog()):null;
+    await fdb.ref('rooms/'+id).set({opponent,createdAt:firebase.database.ServerValue.TIMESTAMP,tc,seats:{[c]:token},
       owner:token,setup:hSetup,game:{n:1,moves:'',clocks:{w:tc,b:tc},lastMoveAt:0,status:'waiting',start:hSetup}});
   }catch(e){ toast('Couldn’t create the game. Check your connection and try again.'); btn.disabled=false; return; }
   btn.disabled=false;
@@ -453,6 +476,8 @@ function movesList(){ const m=(room&&room.game.moves)||''; return m?m.split(' ')
 function onRoom(r){
   const prev=room;
   room=r;
+  saveFinishedGame(r,roomId);
+  syncAaronProfile(r,roomId);
   if(r.owner&&r.owner!==token&&presenceRoom!==roomId) presenceOn();
   if(prev&&(prev.game.moves||'')!==(r.game.moves||'')&&marks.size){ marks.clear(); }
   if(prev&&(prev.game.moves||'')!==(r.game.moves||'')&&r.coach&&r.owner&&r.owner!==token) fdb.ref('rooms/'+roomId+'/coach').remove().catch(()=>{});
@@ -513,13 +538,183 @@ function reviewPgn(game, recordedMoves){
   return tags.join('\n')+'\n\n'+moves.concat(game.result).join(' ');
 }
 
+const gameLogKey='chess-game-log';
+function readGameLog(){
+  return JSON.parse(localStorage.getItem(gameLogKey)||'{}');
+}
+
+function gameLogOutcome(entry){
+  if(entry.result==='1/2-1/2') return 'Draw';
+  if(entry.result!=='1-0'&&entry.result!=='0-1') return 'Unrated';
+  return (entry.result==='1-0')===(entry.color==='w')?'Win':'Loss';
+}
+
+function ratingChange(entry){
+  const result=gameLogOutcome(entry);
+  return result==='Win'?5:result==='Loss'?-12:result==='Draw'?-3:0;
+}
+
+const opponentStartingRatings={rowmun23:1320,emy1993:1489,User4598:1500};
+
+function opponentRatingChange(opponent,result){
+  if(result==='Draw') return 3;
+  if(result!=='Win'&&result!=='Loss') return 0;
+  if(opponent.name!=='User4598') return result==='Win'?-5:12;
+  const points=[300,20][opponent.decisive]??12;
+  return result==='Win'?-points:points;
+}
+
+function opponentStanding(name,log){
+  const standing={name,rating:opponentStartingRatings[name],decisive:0};
+  for(const entry of Object.values(log)){
+    if(entry.opponent!==name) continue;
+    const result=gameLogOutcome(entry);
+    standing.rating+=opponentRatingChange(standing,result);
+    if(result==='Win'||result==='Loss') standing.decisive++;
+  }
+  return standing;
+}
+
+function roomOpponentProfile(r){
+  const opponent=r.opponent;
+  if(!opponent||!Object.hasOwn(opponentStartingRatings,opponent.name)||!Number.isSafeInteger(opponent.rating)) return null;
+  const color=r.seats?.w===r.owner?'w':'b';
+  const result=r.game.status==='over'&&r.game.moves?gameLogOutcome({color,result:r.game.result}):'Unrated';
+  const change=opponentRatingChange(opponent,result);
+  return {...opponent,rating:opponent.rating+change,decisive:opponent.decisive+Number(result==='Win'||result==='Loss'),change,color:other(color)};
+}
+
+function advanceOpponent(r){
+  const profile=roomOpponentProfile(r);
+  if(profile) r.opponent={name:profile.name,rating:profile.rating,decisive:profile.decisive};
+}
+
+function siteRating(log){
+  return Object.values(log).reduce((rating,entry)=>rating+ratingChange(entry),2143);
+}
+
+function ratingChangeBadge(el,change){
+  el.className=change>0?'rating-gain':change<0?'rating-drop':'';
+  el.textContent=change>0?'+'+change:change<0?'−'+Math.abs(change):'';
+}
+
+function renderSiteRating(log){
+  const rating=siteRating(log);
+  for(const option of $('#opponentChoice').options){
+    if(option.value){
+      const opponent=opponentStanding(option.value,log);
+      option.textContent=opponent.name+' · '+opponent.rating;
+    }
+  }
+  const latest=Object.values(log).reduce((last,entry)=>!last||entry.savedAt>=last.savedAt?entry:last,null);
+  document.querySelectorAll('[data-site-rating]').forEach(el=>el.textContent=rating);
+  document.querySelectorAll('[data-rating-change]').forEach(el=>ratingChangeBadge(el,latest?ratingChange(latest):0));
+}
+
+try{ renderSiteRating(readGameLog()); }catch(error){ /* Keep the initial rating if storage is unavailable. */ }
+
+function saveFinishedGame(r,id){
+  const game=r.game, color=myColor(r);
+  if(game.status!=='over'||!color||!game.moves) return;
+  const key=id+'/'+(game.n||1);
+  try{
+    const log=readGameLog();
+    if(Object.hasOwn(log,key)) return;
+    log[key]={
+      savedAt:Date.now(), color, result:game.result,
+      opponent:r.owner===token?r.opponent?.name:undefined,
+      pgn:reviewPgn(game,game.moves.split(' '))
+    };
+    localStorage.setItem(gameLogKey,JSON.stringify(log));
+    renderSiteRating(log);
+  }catch(error){
+    if(saveFinishedGame.warned) return;
+    saveFinishedGame.warned=true;
+    toast('This game could not be saved to your Game Log.');
+  }
+}
+
+let showAaron=false;
+try{ showAaron=localStorage.getItem('chess-show-aaron')==='1'; }catch(error){ /* Use the default label. */ }
+let pendingAaronProfile;
+function syncAaronProfile(r,id,remove=false){
+  const color=myColor(r);
+  const share=showAaron||(r.owner===token&&!!r.opponent);
+  if(!color||(!share&&!remove)) return;
+  let profile=null;
+  if(share){
+    try{
+      const log=readGameLog();
+      const entry=r.game.status==='over'&&log[id+'/'+(r.game.n||1)];
+      profile={name:'Aaron5954',rating:siteRating(log),change:entry?ratingChange(entry):0};
+    }catch(error){ return; }
+  }
+  const saved=r.profiles?.[color];
+  if(profile? saved?.name===profile.name&&saved.rating===profile.rating&&(saved.change||0)===profile.change : !saved) return;
+  const signature=JSON.stringify([id,color,profile]);
+  if(pendingAaronProfile===signature) return;
+  pendingAaronProfile=signature;
+  fdb.ref('rooms/'+id+'/profiles/'+color).set(profile)
+    .catch(()=>toast('Your name and rating could not be shared in this game.'))
+    .finally(()=>{ if(pendingAaronProfile===signature) pendingAaronProfile=undefined; });
+}
+
+const aaronCheckbox=$('#showAaron');
+aaronCheckbox.checked=showAaron;
+aaronCheckbox.onchange=()=>{
+  showAaron=aaronCheckbox.checked;
+  try{ localStorage.setItem('chess-show-aaron',showAaron?'1':'0'); }
+  catch(error){ toast('This preference could not be saved.'); }
+  if(room){ syncAaronProfile(room,roomId,true); render(); }
+};
+
+$('#gameLogMenu').onclick=()=>{
+  const list=$('#gameLogEntries');
+  list.replaceChildren();
+  try{
+    const log=readGameLog();
+    renderSiteRating(log);
+    const entries=Object.values(log).sort((a,b)=>b.savedAt-a.savedAt);
+    if(!entries.length) list.textContent='No finished games saved yet.';
+    for(const entry of entries){
+      const row=document.createElement('article');
+      const title=document.createElement('p');
+      const result=gameLogOutcome(entry);
+      title.textContent=new Date(entry.savedAt).toLocaleString()+' · '+result+' as '+(entry.color==='w'?'White':'Black')+(entry.opponent?' vs '+entry.opponent:'');
+      const review=document.createElement('button');
+      review.className='btn';
+      review.textContent='Review on Lichess (public)';
+      review.onclick=()=>importReview(entry.pgn);
+      const copy=document.createElement('button');
+      copy.className='btn';
+      copy.textContent='Copy PGN';
+      copy.onclick=async()=>{
+        try{ await navigator.clipboard.writeText(entry.pgn); toast('PGN copied.'); }
+        catch(error){ window.prompt('Copy this PGN:',entry.pgn); }
+      };
+      const change=document.createElement('span');
+      ratingChangeBadge(change,ratingChange(entry));
+      title.append(' ',change);
+      row.append(title,review,copy);
+      list.append(row);
+    }
+  }catch(error){
+    list.textContent='Could not load the Game Log in this browser.';
+  }
+  $('#gameLog').showModal();
+};
+
 let importingReview=false;
 async function reviewOnLichess(){
-  if(importingReview||room?.game.status!=='over') return;
+  if(room?.game.status!=='over') return;
+  try{ await importReview(reviewPgn(room.game,movesList())); }
+  catch(error){ toast('Couldn’t prepare the game for review.'); }
+}
+
+async function importReview(pgn){
+  if(importingReview) return;
   importingReview=true;
-  let pgn;
   try{
-    pgn=reviewPgn(room.game,movesList());
     const response=await fetch('https://lichess.org/api/import',{
       method:'POST',
       body:new URLSearchParams({pgn}),
@@ -531,8 +726,7 @@ async function reviewOnLichess(){
     if(review.origin!=='https://lichess.org') throw new Error('Unexpected replay URL.');
     location.assign(review.href);
   }catch(error){
-    if(pgn) window.prompt('Automatic import failed. Copy this PGN and paste it at lichess.org/paste.',pgn);
-    else toast('Couldn’t prepare the game for review.');
+    window.prompt('Automatic import failed. Copy this PGN and paste it at lichess.org/paste.',pgn);
   }finally{
     importingReview=false;
   }
@@ -574,7 +768,19 @@ function render(){
   replay();
   const g=room.game, me=myColor(), bottom=bottomColor(), top=other(bottom);
   const label=col=>{ const n=col==='w'?'White':'Black'; if(col===me) return n+' (you)'; if(!room.seats||!room.seats[col]) return n+' (waiting)'; return n; };
-  $('#topLabel').textContent=label(top); $('#botLabel').textContent=label(bottom);
+  const opponent=roomOpponentProfile(room);
+  for(const [col,selector] of [[top,'#topLabel'],[bottom,'#botLabel']]){
+    const el=$(selector);
+    el.textContent=label(col);
+    const profile=opponent?.color===col?opponent:room.profiles?.[col];
+    if(!profile||!Number.isSafeInteger(profile.rating)) continue;
+    el.textContent=profile.name+' · '+profile.rating+' ('+label(col)+')';
+    if(g.status==='over'&&profile.change){
+      const badge=document.createElement('span');
+      ratingChangeBadge(badge,profile.change);
+      el.append(' ',badge);
+    }
+  }
   $('#topClock').dataset.c=top; $('#botClock').dataset.c=bottom;
   $('#watching').hidden=!!me||g.status==='waiting';
   const isOwner=!!(room.owner&&room.owner===token);
@@ -613,8 +819,22 @@ function render(){
       else if(rm[other(me)]) btns=[['Accept rematch',askRematch]];
       else btns=[['Rematch',askRematch]];
     }
+    let rating;
+    if(me&&movesList().length){
+      try{
+        const log=readGameLog();
+        const entry=log[roomId+'/'+(g.n||1)];
+        if(entry){
+          rating=document.createElement('p');
+          rating.textContent='Site rating '+siteRating(log)+' ';
+          const badge=document.createElement('span');
+          ratingChangeBadge(badge,ratingChange(entry));
+          rating.append(badge);
+        }
+      }catch(error){ /* The result is still available if storage cannot be read. */ }
+    }
     if(movesList().length) btns.push(['Review on Lichess (public replay)',reviewOnLichess]);
-    card(h,t+(me&&rm[other(me)]&&!rm[me]?' Your opponent wants a rematch.':''),btns);
+    card(h,t+(me&&rm[other(me)]&&!rm[me]?' Your opponent wants a rematch.':''),btns,rating);
   } else hideCard();
 
   const rb=$('#resignBtn');
@@ -637,6 +857,8 @@ function askRematch(){ const me=myColor(); if(!me) return; fdb.ref('rooms/'+room
 function startRematch(){
   ref.transaction(r=>{
     if(!r) return r; if(!r.rematch||!r.rematch.w||!r.rematch.b) return;
+    advanceOpponent(r);
+    r.profiles=null;
     if(Math.random()<.5){ const t=r.seats.w; r.seats.w=r.seats.b; r.seats.b=t; }
     r.game={n:(r.game.n||1)+1,moves:'',clocks:{w:r.tc,b:r.tc},lastMoveAt:0,status:'playing',start:r.game.start||STD};
     r.rematch=null;
@@ -841,6 +1063,8 @@ $('#startBtn').onclick=()=>{
 function newSetup(){
   ref.transaction(r=>{
     if(!r) return r; if(r.game.status!=='over') return;
+    advanceOpponent(r);
+    r.profiles=null;
     if(r.seats&&r.seats.w&&r.seats.b&&Math.random()<.5){ const t=r.seats.w; r.seats.w=r.seats.b; r.seats.b=t; }
     r.setup=r.game.start||STD;
     r.game={n:(r.game.n||1)+1,moves:'',clocks:{w:r.tc,b:r.tc},lastMoveAt:0,status:'setup',start:r.setup};
