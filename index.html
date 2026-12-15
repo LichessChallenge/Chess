@@ -122,14 +122,14 @@ button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 <dialog id="gameLog">
   <form method="dialog"><button class="btn">Close</button></form>
   <h2>Game Log</h2>
-  <p><strong>Aaron5954</strong> · Site rating <span data-site-rating>2143</span> <span data-rating-change></span></p>
+  <p><strong>Aaron5954</strong> Site rating <span data-site-rating>2143</span> <span data-rating-change></span></p>
   <label><input type="checkbox" id="showAaron"> Show Aaron5954 and my rating to everyone in my games</label>
   <p>Finished games you played in this browser.</p>
   <div id="gameLogEntries"></div>
 </dialog>
 <div id="home" class="home" hidden>
   <h1>Chess</h1>
-  <p class="sub"><strong>Aaron5954</strong> · Site rating <span data-site-rating>2143</span> <span data-rating-change></span></p>
+  <p class="sub"><strong>Aaron5954</strong> Site rating <span data-site-rating>2143</span> <span data-rating-change></span></p>
   <p class="sub">Pick a time, then send the link to a friend.</p>
   <div class="chips" id="chips"></div>
   <label>Opponent <select class="btn" id="opponentChoice">
@@ -603,7 +603,7 @@ function renderSiteRating(log){
   for(const option of $('#opponentChoice').options){
     if(option.value){
       const opponent=opponentStanding(option.value,log);
-      option.textContent=opponent.name+' · '+opponent.rating;
+      option.textContent=opponent.name+' '+opponent.rating;
     }
   }
   const latest=Object.values(log).reduce((last,entry)=>!last||entry.savedAt>=last.savedAt?entry:last,null);
@@ -767,14 +767,13 @@ function render(){
   if(!room) return;
   replay();
   const g=room.game, me=myColor(), bottom=bottomColor(), top=other(bottom);
-  const label=col=>{ const n=col==='w'?'White':'Black'; if(col===me) return n+' (you)'; if(!room.seats||!room.seats[col]) return n+' (waiting)'; return n; };
   const opponent=roomOpponentProfile(room);
   for(const [col,selector] of [[top,'#topLabel'],[bottom,'#botLabel']]){
     const el=$(selector);
-    el.textContent=label(col);
+    el.textContent='';
     const profile=opponent?.color===col?opponent:room.profiles?.[col];
     if(!profile||!Number.isSafeInteger(profile.rating)) continue;
-    el.textContent=profile.name+' · '+profile.rating+' ('+label(col)+')';
+    el.textContent=profile.name+' '+profile.rating;
     if(g.status==='over'&&profile.change){
       const badge=document.createElement('span');
       ratingChangeBadge(badge,profile.change);
