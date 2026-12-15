@@ -492,6 +492,52 @@ function replay(){
 }
 const cur=()=>replay().states[cache.states.length-1];
 
+function reviewPgn(game, recordedMoves){
+  const start=game.start||STD;
+  let state=stateFrom(start);
+  const tags=['[Event "Chess Challenge"]','[White "White"]','[Black "Black"]','[Result "'+game.result+'"]'];
+  if(start!==STD){
+    const ranks=start.match(/.{8}/g).map(rank=>rank.replace(/\.+/g, empty=>String(empty.length)));
+    tags.push('[SetUp "1"]','[FEN "'+ranks.join('/')+' w '+(state.castle||'-')+' - 0 1"]');
+  }
+  const moves=[];
+  for(const u of recordedMoves){
+    const options=legal(state);
+    const from=sqIdx(u.slice(0,2)), to=sqIdx(u.slice(2,4));
+    const move=options.find(m=>m.from===from&&m.to===to&&(m.promo||'')===u.slice(4));
+    if(!move) throw new Error('The recorded moves could not be replayed.');
+    if(state.turn==='w') moves.push(state.full+'.');
+    moves.push(san(state,move,options));
+    state=makeMove(state,move);
+  }
+  return tags.join('\n')+'\n\n'+moves.concat(game.result).join(' ');
+}
+
+let importingReview=false;
+async function reviewOnLichess(){
+  if(importingReview||room?.game.status!=='over') return;
+  importingReview=true;
+  let pgn;
+  try{
+    pgn=reviewPgn(room.game,movesList());
+    const response=await fetch('https://lichess.org/api/import',{
+      method:'POST',
+      body:new URLSearchParams({pgn}),
+      signal:AbortSignal.timeout(15000)
+    });
+    if(!response.ok) throw new Error('Lichess import failed.');
+    const {url}=await response.json();
+    const review=new URL(url);
+    if(review.origin!=='https://lichess.org') throw new Error('Unexpected replay URL.');
+    location.assign(review.href);
+  }catch(error){
+    if(pgn) window.prompt('Automatic import failed. Copy this PGN and paste it at lichess.org/paste.',pgn);
+    else toast('Couldn’t prepare the game for review.');
+  }finally{
+    importingReview=false;
+  }
+}
+
 function isRunning(c){
   const g=room.game; if(g.status!=='playing') return false;
   const n=movesList().length, turn=n%2?'b':'w';
@@ -567,6 +613,7 @@ function render(){
       else if(rm[other(me)]) btns=[['Accept rematch',askRematch]];
       else btns=[['Rematch',askRematch]];
     }
+    if(movesList().length) btns.push(['Review on Lichess (public replay)',reviewOnLichess]);
     card(h,t+(me&&rm[other(me)]&&!rm[me]?' Your opponent wants a rematch.':''),btns);
   } else hideCard();
 
